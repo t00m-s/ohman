@@ -26,6 +26,7 @@
 // Needs root for the write and for /dev/input (or membership of group "input"), so it runs inside ohman-helper.
 // UNTESTED on real hardware: written from hp-wmi.c and the input layer's documentation.
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -55,6 +56,63 @@ namespace Ohman {
         /// its hwmon directory has a pwm1 file. False on older kernels, where pwm1_enable is the firmware's live
         /// max-fan flag and is never to be written.</summary>
         public static bool CachesFanMode(string hwmon) { return hwmon != null && File.Exists(Path.Combine(hwmon, "pwm1")); }
+
+        // ---------- the fans through hp-wmi itself (the route without the ohman-wmi module) ----------
+        //
+        // The same two files, read the other way round. Ohman's mailbox route wants the stock driver on
+        // automatic (TakeOverFrom below), because there the firmware answers Ohman directly and the
+        // driver's 90 s re-sending can only get in the way. Without the module the same re-sending is what
+        // keeps manual mode alive: Ohman writes duty into pwm1, sets pwm1_enable to 1, and the driver
+        // re-sends that state on its own clock. Only a kernel with a cached mode may be written at all
+        // (CachesFanMode); the values are the driver's own: 0 max, 1 manual, 2 automatic.
+
+        /// <summary>Whether the fans can be driven through the stock driver on this machine: its hwmon
+        /// directory is there and holds both of the pair. Reads through it are plain file reads; writes
+        /// are root's, so the GUI sends them to ohman-helper and the helper writes the file itself.</summary>
+        public static bool FanControl() {
+            string h = Hwmon();
+            return CachesFanMode(h) && File.Exists(Path.Combine(h, "pwm1_enable"));
+        }
+
+        /// <summary>One of the stock driver's fan files, or null: only a kernel with a cached mode has
+        /// them, and only those may ever be written. which is one of HelperProtocol's StockFan numbers;
+        /// pwm2 exists only where the machine has a second fan the driver knows apart.</summary>
+        public static string StockFanFile(string hwmon, byte which) {
+            if (!CachesFanMode(hwmon)) return null;
+            string name = which == HelperProtocol.StockFanDuty ? "pwm1" : which == HelperProtocol.StockFanSecondDuty ? "pwm2" : "pwm1_enable";
+            string f = Path.Combine(hwmon, name);
+            return File.Exists(f) ? f : null;
+        }
+
+        /// <summary>Write one of the two, as root does it (the helper); the GUI goes through the helper's
+        /// op instead. Throws whatever the file system says; the caller explains it in its own words.</summary>
+        public static void WriteStockFan(string hwmon, byte which, byte value) {
+            string f = StockFanFile(hwmon, which);
+            if (f == null) throw new InvalidOperationException("this kernel's hp-wmi has no fan mode of its own");
+            File.WriteAllText(f, value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>One of the two as a number (pwm1_enable 0..2, pwm1 0..255), or -1: an empty or unreadable
+        /// file reads as "unknown", never as zero, because zero is a setting this interface really holds.</summary>
+        public static int ReadStockFan(string hwmon, byte which) {
+            string f = StockFanFile(hwmon, which);
+            if (f == null) return -1;
+            int v;
+            return int.TryParse(Host.ReadText(f), out v) ? v : -1;
+        }
+
+        /// <summary>The fans' live speeds as the engine's levels (RPM/100), from fan1_input and fan2_input;
+        /// -1 where the file is missing. These are real RPM, whatever duty was written, so the readouts,
+        /// the guard's stall check and the max-fan verdict all keep their meaning on this route.</summary>
+        public static int[] ReadFanLevels(string hwmon) {
+            int a = ReadRpm(hwmon, "fan1_input"), b = ReadRpm(hwmon, "fan2_input");
+            return new[] { a < 0 ? -1 : a / 100, b < 0 ? -1 : b / 100 };
+        }
+        static int ReadRpm(string hwmon, string file) {
+            if (hwmon == null) return -1;
+            int v;
+            return int.TryParse(Host.ReadText(Path.Combine(hwmon, file)), out v) && v >= 0 ? v : -1;
+        }
 
         /// <summary>Called once, when Ohman takes the fans over: if the stock driver was left on its own max or
         /// manual mode by something else, put it on automatic so its 90 s keep-alive stops. Writes nothing on a

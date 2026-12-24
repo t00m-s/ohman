@@ -143,8 +143,8 @@ namespace Ohman {
             var sb = new StringBuilder();
             sb.AppendLine("(filled in by Ohman " + Program.Version + " - the full report is on your clipboard, paste it in the support-info box below)");
             sb.AppendLine();
-            sb.AppendLine("Board " + e.Board + ", " + (e.Supported ? (e.Generic ? "driven from the firmware's own answers" : "verified profile") : "fan and performance controls unavailable") + (e.Desktop ? " (desktop)" : ""));
-            if (e.P != null && e.Supported)      // an unsupported board's profile is a placeholder; its bytes are never sent
+            sb.AppendLine("Board " + e.Board + ", " + (e.Supported ? (e.FansOnly ? "fans only, through hp-wmi (no kernel module)" : e.Generic ? "driven from the firmware's own answers" : "verified profile") : "fan and performance controls unavailable") + (e.Desktop ? " (desktop)" : ""));
+            if (e.P != null && e.Supported && !e.P.FansOnly)      // an unsupported board's profile is a placeholder; its bytes are never sent
                 sb.AppendLine("Mode bytes: eco 0x" + e.P.ModeEco.ToString("X2") + " balanced 0x" + e.P.ModeBalanced.ToString("X2")
                     + " performance 0x" + e.P.ModePerformance.ToString("X2") + (e.HasUnleashed ? " unleashed 0x" + e.P.ModeUnleashed.ToString("X2") : "") + " (v" + e.P.ThermalPolicy + ")"
                     + (e.P.ModeEco == e.P.ModeBalanced ? "  [eco and balanced are the same byte on this firmware]" : ""));
@@ -381,10 +381,10 @@ namespace Ohman {
 
             // ---- what Ohman decided, and why
             sb.AppendLine("Ohman's decision");
-            sb.AppendLine("  profile:  " + (e.Supported ? e.P.Name + (e.Generic ? "  [generic, built from the firmware]" : "  [verified entry]") : "fan and performance controls unavailable, lighting detected separately"));
+            sb.AppendLine("  profile:  " + (e.Supported ? e.P.Name + (e.P.FansOnly ? "  [fans only: no firmware mailbox]" : e.Generic ? "  [generic, built from the firmware]" : "  [verified entry]") : "fan and performance controls unavailable, lighting detected separately"));
             sb.AppendLine("  notes:    " + (e.P != null && e.P.Notes != null ? e.P.Notes : ""));
             sb.AppendLine("  bios ok:  " + e.BiosOk + (e.LastError.Length > 0 ? "   last error: " + Scrub(e.LastError) : ""));
-            if (e.P != null && e.Supported)
+            if (e.P != null && e.Supported && !e.P.FansOnly)
                 sb.AppendLine("  modes:    eco 0x" + e.P.ModeEco.ToString("X2") + " balanced 0x" + e.P.ModeBalanced.ToString("X2")
                     + " performance 0x" + e.P.ModePerformance.ToString("X2") + (e.HasUnleashed ? " unleashed 0x" + e.P.ModeUnleashed.ToString("X2") : "") + " cool 0x" + e.P.ModeCool.ToString("X2")
                     + "   (v" + e.P.ThermalPolicy + ")"
@@ -449,9 +449,16 @@ namespace Ohman {
                     sb.AppendLine("  fan table:        " + fanTable[0] + " fans, " + fanTable[1] + " curve rows, top level " + top + " (about " + (top * 100) + " rpm)");
                 }
             } else if (!e.Hw.IsDemo) {
-                sb.AppendLine("  system data was refused. The thermal-policy version is what decides the mode bytes, so");
-                sb.AppendLine("  without it this board cannot be driven from the firmware alone and needs a contributed");
-                sb.AppendLine("  readback. An OMEN Gaming Hub log is the best source; see docs/laptops.md.");
+                if (e.FansOnly) {
+                    sb.AppendLine("  system data was refused: there is no firmware mailbox on this route (the kernel");
+                    sb.AppendLine("  module is not loaded). The fans go through hp-wmi's own driver instead, and the modes,");
+                    sb.AppendLine("  power, lighting and BIOS sensors need the module. Install it (run the installer again)");
+                    sb.AppendLine("  and this section will answer.");
+                } else {
+                    sb.AppendLine("  system data was refused. The thermal-policy version is what decides the mode bytes, so");
+                    sb.AppendLine("  without it this board cannot be driven from the firmware alone and needs a contributed");
+                    sb.AppendLine("  readback. An OMEN Gaming Hub log is the best source; see docs/laptops.md.");
+                }
             }
             sb.AppendLine();
 

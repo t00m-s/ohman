@@ -93,6 +93,7 @@ namespace Ohman {
         Border miniHost, infoClose;
         Ellipse dotHb;
         Seg modeSeg;
+        Border modeHost;                                  // the fans-only route hides it: no modes to pick there (Linux; inert here)
         LinkSeg fanLinks;
         Slider slPower;
         // fans
@@ -582,7 +583,8 @@ namespace Ohman {
 
         void BuildHome() {
             modeSeg = new Seg(L.All(ModeNames), ModeSubs, null, Seg.Kind.Page);
-            F<Border>("ModeHost").Child = modeSeg;
+            modeHost = F<Border>("ModeHost");
+            modeHost.Child = modeSeg;
             modeSeg.Picked += ApplyModeAsync;
             fanLinks = new LinkSeg(new[] { L.T("Auto"), L.T("Max"), L.T("Manual") }, 18, 13, 3, new[] { L.T("This model's own curve"), L.T("Both fans at full speed"), L.T("Your own levels or curve, on the Fans page") });
             F<Border>("FanLinksHost").Child = fanLinks;
@@ -1157,6 +1159,8 @@ namespace Ohman {
         void RefreshTray() {
             if (tray == null) return;
             var S = E.S;
+            bool fansOnly = E.FansOnly && !E.Hw.IsDemo;      // no modes on that route; the Fan menu stays
+            for (int i = 0; i < trayModes.Length; i++) if (trayModes[i] != null) trayModes[i].Visible = !fansOnly && i < E.ModeCount;
             for (int i = 0; i < E.ModeCount; i++) trayModes[i].Checked = i == E.ModeIndex;
             for (int i = 0; i < trayFan.Count; i++) trayFan[i].Checked = S.Fan == Choice.FanModes[i];
             int hzNow = Display.CurrentHz();
@@ -2401,6 +2405,12 @@ namespace Ohman {
                 var S = E.S;
                 int mi = E.ModeIndex;
                 SelectMode(mi, true);
+                // The fans-only route (no kernel module, the fans through hp-wmi): no mode bytes exist, so
+                // the row that would pick them is not shown. Windows never builds that route; this is the
+                // mirror of linux/app/Ui.cs.
+                bool fansOnly = E.FansOnly && !E.Hw.IsDemo;
+                if (modeHost != null) modeHost.Visibility = fansOnly ? Visibility.Collapsed : Visibility.Visible;
+                if (fansOnly) txtHomeTitle.Text = L.T("Fans");
                 slPower.Value = S.TdpOffset;
                 txtPower.Text = "+" + S.TdpOffset + " W";
                 Visibility gain = E.HasPowerGain ? Visibility.Visible : Visibility.Collapsed;      // not on this laptop, not in this mode, or the firmware said no (ApplyPowerCore)

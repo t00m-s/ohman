@@ -436,6 +436,10 @@ namespace Ohman {
         public ILighting Light;                             // null = lighting unavailable or hidden
         public Rgb[] LightColors = new Rgb[0];              // what the app believes the zones show
         public bool ReadOnly { get { return !Supported && !Hw.IsDemo; } }
+        /// <summary>The fans-only route: the firmware mailbox cannot be reached, the fans go through the stock
+        /// hp-wmi driver (Linux without the kernel module). Fan levels, Max and the guard work; modes, power,
+        /// graphics and lighting do not exist, and the window does not offer them.</summary>
+        public bool FansOnly { get { return P != null && P.FansOnly; } }
 
         // ---------- the driver ----------
         // Optional, and only ever additive: with it the CPU's own temperature and power limits are read, and on
@@ -445,7 +449,7 @@ namespace Ohman {
         public string DriverWhy = "";                       // why Cpu and Ec are null, for the row in Settings
         public volatile bool DriverBusy;                    // an install or removal is running
         public volatile string DriverProgress = "";         // its current step, for the row
-        public enum FanRoute { Mailbox, Ec }
+        public enum FanRoute { Mailbox, Ec, HpWmi }
         public FanRoute Route = FanRoute.Mailbox;           // where fan levels go
         bool ecVerified;                                    // the EC recognised its own registers on this machine
         public string EcProof = "";                         // what it made of them, for the report
@@ -607,7 +611,18 @@ namespace Ohman {
                     Supported = false;
                     Log.Write("thermal policy v" + Info.ThermalPolicy + " does not match the profile (v" + P.ThermalPolicy + "); switching to read-only");
                 }
-                if (prof == null && (!Hw.IsDemo || Platforms.BoardOverride != null)) {
+                if (Hw.FansOnly) {
+                    // The mailbox is not there at all and the hardware object is the fans-only one (Linux
+                    // without the kernel module, the fans through hp-wmi's own sysfs interface). Everything
+                    // the generic branch would probe is a mailbox call, so it is not asked; the profile is
+                    // the board's own where one exists, with the mailbox-only controls stripped off it.
+                    // The scripted scenario's stand-in for this route is simulated as well (IsDemo), which
+                    // here only keeps the window's simulated-hardware paths out of the way.
+                    P = Platforms.FansOnly(prof, Board);
+                    Supported = true;
+                    Route = FanRoute.HpWmi;
+                    Log.Write("fans-only: no firmware mailbox; the fans go through the kernel's own hp-wmi driver, and modes, power, graphics and lighting are not offered");
+                } else if (prof == null && (!Hw.IsDemo || Platforms.BoardOverride != null)) {
                     // no verified profile: build one from what the firmware says about itself, the way the Linux driver does
                     var g = Platforms.Generic(Board, Info);
                     if (g != null) {
@@ -971,7 +986,7 @@ namespace Ohman {
                 LastHeartbeat = Now;
                 ApplyLightCore();
             }
-            if (announce) Say("Applied " + ModeName + " · +" + S.TdpOffset + " W");
+            if (announce) Say(FansOnly ? "Applied the fan settings" : "Applied " + ModeName + " · +" + S.TdpOffset + " W");
             Changed();
         }
 
@@ -1001,6 +1016,12 @@ namespace Ohman {
         int pristineCeiling;
         void ApplyMeasuredCeiling() {
             if (P == null || P.Curve == null) return;
+            // Fans-only: the measured ceiling is this route's calibration. The duty written for a level is
+            // a straight line and the fans answer with real RPM, so what they reach under Max is what the
+            // line should be drawn against: a profile ceiling of 57 on fans that top out at 51 makes the
+            // readouts say 89 % at full tilt, and a learned 51 re-draws the line to match the machine.
+            // What stays off on this route is the firmware-hold detector, which the approximation would
+            // trip for nothing.
             // The verified profiles are one shared static instance, so a ceiling written straight onto it
             // outlives the setting that asked for it: Reset clears FanCeilingSeen and the next Init would
             // otherwise keep the old number with nothing on disk saying so. Remember the profile's own value
@@ -1009,7 +1030,9 @@ namespace Ohman {
             // Once: a ceiling below the profile's that was learned before a lower one needed max fan (see
             // NoteFanLevelsCore) may be a firmware hold taken for the fans' limit, and it caps every level from
             // then on. It is dropped and learned again; a higher one stands, the fans did reach it.
-            if (S.FanCeilingRule < 1) {
+            // Fans-only: not applied. On that route a lower ceiling is learned under Max alone (the rule
+            // below it), and what the fans reach under the driver's own max is their limit, not a hold.
+            if (S.FanCeilingRule < 1 && !P.FansOnly) {
                 if (S.FanCeilingSeen > 0 && S.FanCeilingSeen < pristineCeiling) {
                     Log.Write("fan ceiling: " + S.FanCeilingSeen + " was learned from a curve level, which the firmware may have been holding down; it is learned again from max fan");
                     S.FanCeilingSeen = 0;
@@ -1077,6 +1100,8 @@ namespace Ohman {
                 }
             }
             if (seen == 0) return;
+            // Fans-only: the learning below is this route's calibration (see ApplyMeasuredCeiling); only
+            // the "firmware holds the fans" detector stays off, in NoteFirmwareHold.
             if (seen > sessionFanHigh && seen < 100) sessionFanHigh = seen;
             // Only while asking for everything. Any lower and a low reading says nothing about the limit. A max flag
             // not yet seen to work counts for nothing: on firmware that ignores it, these readings are the curve's.
@@ -1102,7 +1127,12 @@ namespace Ohman {
             // reaching 99 C (#142). A speed seen earlier this run is a speed they reach; it can only raise the answer.
             if (real < P.Curve.Ceiling && sessionFanHigh > real) real = Math.Min(sessionFanHigh, P.Curve.Ceiling);
             int gap = real - P.Curve.Ceiling;
-            if (gap < CeilingOver && gap > -CeilingShort) {
+            // Fans-only: the tolerance window below does not apply. On the mailbox the firmware caps a level
+            // it cannot reach, so a reading a little under the ask means nothing either way; on this route the
+            // ask is a duty line Ohman itself drew, and a settled reading under it is the fans' real top - the
+            // whole calibration this route exists for. The settle count above has already demanded that the
+            // reading stopped climbing, and the rule further down still requires Max for a lower ceiling.
+            if (!P.FansOnly && gap < CeilingOver && gap > -CeilingShort) {
                 // The fans reach this session's ceiling. A lower one learned earlier in the same session is still
                 // only pending (it applies at the next start), and this disproves it before it is ever used. Once
                 // applied it could not be taken back here: every level is then clamped to it and the fans reach
@@ -1141,6 +1171,7 @@ namespace Ohman {
         const int HoldOver = 10, HoldSeconds = 60;     // about 1000 rpm over what was asked, for longer than any spin-down
         void NoteFirmwareHold(int[] f) {
             bool ours = Route == FanRoute.Mailbox && CanSetFanLevels && !maxFlagOn && !GuardActive && !FansByBios && !ScreenOff
+                && !FansOnly                       // the fans-only route writes a duty, and the fans' RPM is only roughly that line
                 && S.Fan != FanMode.Max && curLevel1 > 0 && curLevel2 > 0;
             bool over = ours && f[0] >= curLevel1 + HoldOver && f[1] >= curLevel2 + HoldOver;
             if (!over) {
@@ -1223,6 +1254,7 @@ namespace Ohman {
             l1 = above ? Math.Max(P.Curve.Floor, Math.Min(top, l1)) : P.Curve.ClampOrOff(l1);
             l2 = above ? Math.Max(P.Curve.Floor, Math.Min(top, l2)) : P.Curve.ClampOrOff(l2);
             if (Route == FanRoute.Ec) return WriteLevelsEc(l1, l2, what);
+            if (Route == FanRoute.HpWmi) return WriteLevelsHpWmi(l1, l2, what);
             // A refusing board whose EC route was dropped (three failures, or a rest after timeouts) gets it back
             // the moment the controller is usable again. Without this the give-up branch below is the only other
             // caller of ChooseRoute, and it sits behind the refusal check, so a rest was permanent until restart.
@@ -1300,6 +1332,37 @@ namespace Ohman {
             if (Ec.ReleaseFans()) Log.Write("EC fans released on " + why + "; the controller resumes its own curve");
             else Log.Write("EC fans NOT released on " + why + ": " + Ec.LastError);
             curLevel1 = curLevel2 = -1;
+        }
+
+        /// <summary>Fan levels through the stock hp-wmi driver, the route that exists without the kernel
+        /// module (SysfsFansHardware). The levels stay levels everywhere else - the curve, the sliders,
+        /// the guard, the readouts, which are real RPM off fan1_input and fan2_input - and only the last
+        /// step draws the line from each level to the duty of its own fan: a straight share of 255 across
+        /// the profile's ceiling. A duty is not a promise of a speed, so the difference between the two is
+        /// exactly what the ceiling learner uses to calibrate the line: Max is the stock driver's own flag,
+        /// the fans' real top there is what the fans can reach, and a ceiling learned from it re-draws the
+        /// line for the next start. What the fans actually do is read back as real RPM either way, so the
+        /// readouts, the guard's stall check and Max's verdict all keep speaking the truth.
+        ///
+        /// The enable file is the hardware object's business, written only when it differs from the last
+        /// value this route set: hp-wmi re-sends a max-fan-off and a zero level every time it is told "2",
+        /// so Ohman says it once and lets its own 90 s re-send keep the manual mode alive.</summary>
+        bool WriteLevelsHpWmi(int l1, int l2, string what) {
+            int top = Math.Max(P.Curve.Ceiling, 1);
+            int d1 = Math.Max(l1, 0) * 255 / top, d2 = Math.Max(l2, 0) * 255 / top;
+            if (d1 > 255) d1 = 255;
+            if (d2 > 255) d2 = 255;
+            Exception err;
+            if (Try(delegate { Hw.GetFanCount(); Hw.SetFanLevels(d1, d2); }, what, true, out err)) {
+                curLevel1 = l1; curLevel2 = l2; fanWriteFailures = 0; fanFailureShown = false; FanLevelsTaken();
+                return true;
+            }
+            fanWriteFailures++;                                      // a duty write is the driver or the helper failing, never the firmware refusing
+            if (fanWriteFailures >= 3 && !fanFailureShown) {
+                fanFailureShown = true;
+                Fire(Toast, "Fan writes failing; hp-wmi's own curve will take over", true);
+            }
+            return false;
         }
 
         // ---------- the driver ----------
@@ -1430,7 +1493,9 @@ namespace Ohman {
             try { if (Ec != null) Ec.Dispose(); } catch { }
             Cpu = null; Ec = null;
             ecVerified = false;
-            Route = FanRoute.Mailbox;
+            // The driver's absence is not the mailbox route's doing: on the fans-only route InitDriver runs
+            // after the route is chosen and must not put it back.
+            Route = FansOnly ? FanRoute.HpWmi : FanRoute.Mailbox;
         }
         /// <summary>Where fan levels should go: the EC only when this board's mailbox cannot take them, whether
         /// the profile said so or the firmware has just shown it, and only once the EC has proved it is the one
@@ -1446,7 +1511,7 @@ namespace Ohman {
         FanRoute ChooseRoute() {
             bool need = EcFanRouteNow;
             FanRoute was = Route;
-            Route = (Ec != null && ecVerified && need && !Ec.Resting) ? FanRoute.Ec : FanRoute.Mailbox;
+            Route = (Ec != null && ecVerified && need && !Ec.Resting) ? FanRoute.Ec : FansOnly ? FanRoute.HpWmi : FanRoute.Mailbox;
             // A route taking over starts clean: fanWriteFailures counts mailbox refusals, and three of them back
             // AutoTick off to once a minute, which on the one board this route rescues is permanent.
             if (Route == FanRoute.Ec && was != FanRoute.Ec) { fanWriteFailures = 0; fanFailureShown = false; ecFailures = 0; Log.Write("fan route: EC"); }
@@ -1571,7 +1636,7 @@ namespace Ohman {
                 // Max -> Auto on an unchanged temperature sent no level at all and the fans stayed at maximum
                 // until Manual or Curve wrote a different pair (#57, #21). The ceiling first makes the next write
                 // a change whatever it is, and it is where the fans already are, so it never costs any air.
-                if (maxFlagOn && sent && Route == FanRoute.Mailbox && CanSetFanLevels)
+                if (maxFlagOn && sent && (Route == FanRoute.Mailbox || Route == FanRoute.HpWmi) && CanSetFanLevels)
                     WriteLevels(P.Curve.Ceiling, P.Curve.Ceiling, what + ": leaving max");
                 if (sent) maxFlagOn = false;
                 return;
@@ -1853,6 +1918,10 @@ namespace Ohman {
         }
 
         public void SetMode(int index, bool announce) {
+            // The fans-only route has no mode bytes to write: every mode is a mailbox command and there is
+            // no mailbox. This is the one gate for every way in - the page's selector, the tray, the OMEN
+            // key, a hotkey - so none of them can promise a change nothing would deliver.
+            if (FansOnly) { Say("Modes need the firmware mailbox: without the kernel module only the fans can be driven"); return; }
             if (ecoForcedByBattery) { ecoForcedByBattery = false; S.SavedModeOverride = -1; }   // an explicit choice ends the battery override
             SetModeCore(index, announce);
         }
@@ -2723,7 +2792,7 @@ namespace Ohman {
         public string Diagnostics() {
             var sb = new StringBuilder();
             sb.AppendLine(Program.AppName + " diagnostics " + Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            sb.AppendLine("hardware: " + (Hw.IsDemo ? "DEMO (simulated)" : "BIOS via " + Mailbox.Describe));
+            sb.AppendLine("hardware: " + (Hw.IsDemo ? "DEMO (simulated)" : FansOnly ? "fans only, through hp-wmi's own interface (" + Mailbox.Describe + ")" : "BIOS via " + Mailbox.Describe));
             sb.AppendLine("platform: " + Model + " board " + Board + " -> " + (Supported ? P.Name + (Generic ? (Platforms.Reported(Board) ? " [generic, verified by its owner]" : " [generic, unverified]") : "") : "UNSUPPORTED (read-only)"));
             sb.AppendLine("bios ok: " + BiosOk + (LastError.Length > 0 ? "  last error: " + LastError : ""));
             sb.AppendLine("fans: " + FanCount + "   system data: " + Info.Hex + "   policy v" + Info.ThermalPolicy + "  swFan=" + Info.SwFanControl + "  PL4=" + Info.DefaultPl4 + "W  baseTdp=" + Info.DefaultConcurrentTdp + "W");

@@ -34,6 +34,7 @@ sealed class SilentFans : IHardware {
     public int FanReads, ChassisReads, MaxOn;
     public bool Answers;
     public bool IsDemo { get { return false; } }
+    public bool FansOnly { get { return false; } }
     public int GetFanCount() { return 2; }
     public int GetFanCountPassive() { return 2; }
     public int GetFanTableMax() { return -1; }

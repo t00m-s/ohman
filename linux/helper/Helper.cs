@@ -49,6 +49,10 @@ namespace Ohman {
         void StartHotkeys(Action<uint, uint> onEvent);
         /// <summary>Once, when Ohman takes the fans: see HpWmi.TakeOverFrom. Returns what to log, or "".</summary>
         string TakeOverStockFans();
+        /// <summary>Write one of the stock hp-wmi driver's own fan files (pwm1_enable, pwm1): the route the
+        /// fans take when the module is not there. Throws when this kernel has no such files, or the write
+        /// is refused; the caller turns that into the client's sentence.</summary>
+        void SetStockFan(byte which, byte value);
     }
 
     sealed class RealBackend : IBackend {
@@ -84,6 +88,12 @@ namespace Ohman {
             string note;
             HpWmi.TakeOverFrom(HpWmi.Hwmon(), out note);
             return note;
+        }
+
+        public void SetStockFan(byte which, byte value) {
+            string h = HpWmi.Hwmon();
+            if (HpWmi.StockFanFile(h, which) == null) throw new InvalidOperationException("this kernel's hp-wmi has no fan mode of its own");
+            HpWmi.WriteStockFan(h, which, value);
         }
     }
 
@@ -193,6 +203,7 @@ namespace Ohman {
         }
         public void StartHotkeys(Action<uint, uint> onEvent) { }
         public string TakeOverStockFans() => "";
+        public void SetStockFan(byte which, byte value) => throw new InvalidOperationException("the stock fan files exist only on real hardware; a --demo helper simulates the mailbox instead");
     }
 
     public static partial class Program {
@@ -583,6 +594,22 @@ namespace Ohman {
                     Native.Put64(r, 0, uj);
                     Native.Put64(r, 8, max);
                     return r;
+                }
+
+                // The stock driver's own fan files, the fans' route when the module is not there. The
+                // allow-list is HpWmi.StockFanFile: the two files under hp-wmi's hwmon directory, and only
+                // on a kernel whose hp-wmi caches a fan mode (on older kernels pwm1_enable is the firmware's
+                // live max-fan flag and writing it would switch the guard's max fan off).
+                case HelperProtocol.OpStockFan: {
+                    if (p.Length != 2) return No(HelperProtocol.BadRequest, "a stock fan write is two bytes: which file, and the value", out status);
+                    if (p[0] != HelperProtocol.StockFanEnable && p[0] != HelperProtocol.StockFanDuty && p[0] != HelperProtocol.StockFanSecondDuty)
+                        return No(HelperProtocol.BadRequest, "the stock fan files are " + HelperProtocol.StockFanEnable + " (pwm1_enable), "
+                            + HelperProtocol.StockFanDuty + " (pwm1) and " + HelperProtocol.StockFanSecondDuty + " (pwm2, where there is a second fan)", out status);
+                    try { backend.SetStockFan(p[0], p[1]); }
+                    catch (InvalidOperationException ex) { return No(HelperProtocol.Unavailable, "hp-wmi fan control: " + ex.Message, out status); }
+                    catch (UnauthorizedAccessException ex) { return No(HelperProtocol.Refused, "hp-wmi's fan files are not writable by this helper: " + ex.Message, out status); }
+                    catch (IOException ex) { return No(HelperProtocol.Failed, "hp-wmi's fan files: " + ex.Message, out status); }
+                    return new byte[0];
                 }
 
                 case HelperProtocol.OpInjectKey: {

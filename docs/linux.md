@@ -54,7 +54,7 @@ way the Windows build does; a new version is the install command run again.
 |---|---|
 | `--check` | report what is present and what is missing; change nothing |
 | `--install-deps` | install missing build packages with the distribution's package manager |
-| `--no-module` | everything except the kernel module (Ohman starts, but cannot reach the firmware) |
+| `--no-module` | everything except the kernel module. Without it there is no firmware mailbox: on a kernel whose own `hp-wmi` driver drives the fans (7.0 on) Ohman still offers fan control through that driver, and nothing else |
 | `--user NAME` | add this user to the group instead of whoever ran `sudo` |
 | `--sign` / `--no-sign` | force module signing on or off, when the installer's guess about your kernel is wrong |
 | `--uninstall` | the same as `uninstall.sh` |
@@ -92,6 +92,21 @@ Your own files are in the usual places: settings in `~/.config/ohman/ohman.state
 doing what it does (hotkeys, rfkill, `platform_profile`). The firmware serialises single calls, so the two
 cannot corrupt each other. See [hp-wmi and the fans](#hp-wmi-is-fighting-ohman-over-the-fans) for the one
 place they can disagree.
+
+**Without the kernel module: the fans through hp-wmi itself.** From kernel 7.0 on, the stock `hp-wmi`
+driver can drive the fans on OMEN and Victus machines, through `pwm1_enable`, `pwm1` and, where there is
+a second fan, `pwm2` under `/sys/devices/platform/hp-wmi/hwmon/`. When the `ohman-wmi` module is not
+there, Ohman uses that: fan modes, the curve, Max and the thermal guard work, and everything else
+(performance modes, power gain, GPU power, graphics switching, keyboard lighting, the BIOS sensors) is
+not offered, because every one of those is a mailbox command and the mailbox is the thing the module
+exists for. The writes go through `ohman-helper` all the same: the files are root's, and the helper is
+the app's one route to root. Ohman keeps its own level language (levels are RPM/100) and draws a
+straight line from each level to the duty of its own fan, while the fan speeds it shows are the real
+RPM read back from the driver - and on kernels *before* 7.0 it writes nothing there at all, because
+there `pwm1_enable` is not a mode but the firmware's live max-fan flag (see
+[the troubleshooting section](#hp-wmi-is-fighting-ohman-over-the-fans)). The fans' real top speed is
+learned under Max, exactly as on the mailbox route, and the line is drawn against it from the next
+start. Install the module and the rest comes back; nothing has to be reconfigured.
 
 The programs carry their own .NET runtime, one copy shared by the three in `/opt/ohman`; you do not need
 .NET installed. That is also why the download is about 39 MB when the Windows one is 1.7.
