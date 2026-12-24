@@ -69,7 +69,10 @@ namespace Ohman {
                     }
                 }
                 if (sensors) return ShowSensors(null, sensorCount);
-                if (!demo && !Mailbox.Reachable) {
+                // The fans' sysfs route is a route too: a machine without the module and without the
+                // helper can still be described as root, and one with the helper and without the module
+                // is exactly the machine this route exists for.
+                if (!demo && !Mailbox.Reachable && !HpWmi.FanControl()) {
                     Console.WriteLine("Ohman probe " + Version + " (Linux)");
                     Console.WriteLine(Route.WhyNone);
                     Console.WriteLine("Run this as root with the ohman-wmi module loaded, or start ohman-helper, or add --demo to see the engine on simulated hardware.");
@@ -93,7 +96,7 @@ namespace Ohman {
         /// <summary>The report, built by an engine that describes the laptop and does not drive it: Init(false)
         /// writes no mode byte, starts no fan timer and stops nothing.</summary>
         static int Report(bool demo, bool driverOnly) {
-            IHardware hw = demo ? new DemoHardware() : new Bios();
+            IHardware hw = demo ? new DemoHardware() : SysfsFansHardware.Wrap(new Bios());
             var s = Settings.Load();
             s.NoPersist = true;
             var e = new Engine(hw, s);
@@ -139,8 +142,8 @@ namespace Ohman {
 
         /// <summary>The engine as the GUI hosts it, for a while: the same Init, the same sensor feed.</summary>
         static int RunEngine(bool demo, int seconds) {
-            IHardware hw = demo ? new DemoHardware() : new Bios();
-            Console.WriteLine("Ohman probe " + Version + ": running the engine for " + seconds + " s on " + (demo ? "SIMULATED hardware" : "this laptop (through " + Mailbox.RouteName + ")"));
+            IHardware hw = demo ? new DemoHardware() : SysfsFansHardware.Wrap(new Bios());
+            Console.WriteLine("Ohman probe " + Version + ": running the engine for " + seconds + " s on " + (demo ? "SIMULATED hardware" : hw.FansOnly ? "this laptop's fans (through hp-wmi, no kernel module)" : "this laptop (through " + Mailbox.RouteName + ")"));
             var s = Settings.Load();
             s.NoPersist = true;
             var e = new Engine(hw, s);
@@ -271,6 +274,11 @@ namespace Ohman {
             Check("ec read 0x57 (CPU temperature)", e == 0, e == 0 ? cpu + " C" : Native.Why(e));
             Check("ec write to a register no map names (0x00) is refused", StatusOf(() => HelperClient.Request(HelperProtocol.OpEcWrite, new byte[] { 0x00, 0x00 })) == HelperProtocol.NotAllowed, "");
             Check("ec write to the mode register (0x95, read-only in the map) is refused", StatusOf(() => HelperClient.Request(HelperProtocol.OpEcWrite, new byte[] { 0x95, 0x00 })) == HelperProtocol.NotAllowed, "");
+            // The stock fan files are the fans' route without the kernel module. A bad payload is refused
+            // before anything is written, on either helper; a write itself is only asked of a --demo one,
+            // which has no hardware to write and must say so, exactly like the EC fan register above.
+            Check("a stock fan write with a file nobody named is refused", StatusOf(() => HelperClient.Request(HelperProtocol.OpStockFan, new byte[] { 7, 2 })) == HelperProtocol.BadRequest, "");
+            if (demo) Check("a stock fan write is refused by a --demo helper", StatusOf(() => HelperClient.Request(HelperProtocol.OpStockFan, new byte[] { HelperProtocol.StockFanEnable, 2 })) == HelperProtocol.Unavailable, "");
             st.TryGetValue("ec_writes", out string ecWrites);
             bool ecOff = ecWrites != null && ecWrites.StartsWith("none");
             if (ecOff) {

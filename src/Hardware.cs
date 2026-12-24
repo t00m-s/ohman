@@ -62,6 +62,10 @@ namespace Ohman {
 
     public interface IHardware {
         bool IsDemo { get; }
+        /// <summary>True when this hardware serves the fans only, because the firmware mailbox cannot be
+        /// reached and the fans go another way (Linux without the kernel module: hp-wmi's sysfs interface).
+        /// The engine builds a fans-only profile for it and offers no mode, power, graphics or lighting.</summary>
+        bool FansOnly { get; }
         /// <summary>0x10. WARNING: this is also the firmware's "user-defined state" keep-alive trigger (hp-wmi.c). Only call it
         /// when you intend to hold a manual/max fan state; calling it while fans are meant to be automatic freezes them.</summary>
         int GetFanCount();
@@ -112,6 +116,7 @@ namespace Ohman {
         // OGH's own SetFanMode maps: Default->0x30, Performance->0x31, Cool->0x50, Eco->0x30 (Eco is software-side: Windows power mode + GPU/TDP).
 
         public bool IsDemo { get { return false; } }
+        public bool FansOnly { get { return false; } }
 
         public static string Hex(byte[] b, int max) {
             if (b == null) return "(null)";
@@ -303,6 +308,7 @@ namespace Ohman {
         bool ppab;
         int m1 = -1, m2 = -1;
         public bool IsDemo { get { return true; } }
+        public bool FansOnly { get { return false; } }
         public int GetFanCount() { return 2; }
         public int GetFanCountPassive() { return 2; }
         public int GetFanTableMax() { return 46; }

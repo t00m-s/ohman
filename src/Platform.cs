@@ -38,9 +38,23 @@ namespace Ohman {
         /// <summary>What the mailbox cannot do on this board and the driver can. This is the reason the Home
         /// page asks the owner to install it; nothing here changes what the mailbox is asked for.</summary>
         public DriverFor DriverFor = DriverFor.None;
+        /// <summary>This machine is on the fans-only route: the firmware mailbox cannot be reached at all
+        /// (Linux without the ohman-wmi kernel module) and the fans go through the stock hp-wmi driver's own
+        /// sysfs interface instead. Fan levels, Max and the guard exist; modes, power, graphics and lighting
+        /// do not, and the window does not offer them. Set only by Platforms.FansOnly, never by a profile.</summary>
+        public bool FansOnly;
         /// <summary>This generation's EC layout, or null: no map, no EC access, ever (see Ec.cs for why).</summary>
         public EcMap Ec;
         public string Notes;
+
+        /// <summary>A shallow copy of this profile, for a variant built on it (the fans-only route keeps
+        /// the curve and the guard and strips the mailbox-only controls). The curve is cloned with it;
+        /// the arrays inside the curve are shared, which is safe because nothing mutates them in place.</summary>
+        public PlatformProfile Clone() {
+            var p = (PlatformProfile)MemberwiseClone();
+            if (Curve != null) p.Curve = Curve.Clone();
+            return p;
+        }
     }
 
     /// <summary>How OGH itself sets the CPU package limit on a board: 0x29 {PL1, PL2, FF, FF} through the mailbox
@@ -87,6 +101,9 @@ namespace Ohman {
         public int[] IrTemps = { 40, 52 };           // BIOS chassis/IR sensor (0x23)
         public int[] IrLevels = { 0, 46 };
         public int Floor = 18, Ceiling = 57;         // OGH's bounds; the firmware's own table never goes below 19
+        /// <summary>A shallow copy, for a profile built on another profile. The arrays are shared: nothing
+        /// mutates them in place, and a copy that only differs in a field is all a variant needs.</summary>
+        public FanCurve Clone() { return (FanCurve)MemberwiseClone(); }
         /// <summary>Whether the chassis sensor is allowed to raise the fans. Its reading is not on a scale we
         /// know on a board nobody has measured: one owner's 8BCD sits at 54 C idle, which against these
         /// thresholds pins the fans near the ceiling while the CPU is at 45. The thermal guard already refuses
@@ -264,6 +281,44 @@ namespace Ohman {
             if (haveInfo && policy == 0 && !info.SwFanControl && string.Equals(board, "8A4F", StringComparison.OrdinalIgnoreCase))
                 p.DriverFor = DriverFor.FanLevels;
             return Equip(p, board);
+        }
+
+        /// <summary>The profile for a machine whose firmware mailbox cannot be reached at all - on Linux,
+        /// installed without the ohman-wmi kernel module - while the kernel's own hp-wmi driver offers manual
+        /// fan control through its sysfs interface (pwm1 and pwm1_enable, kernels 7.0 on). Only the fans can
+        /// be reached that way: every other control Ohman has is a mailbox command, so none of it is offered.
+        ///
+        /// prof is the board's verified profile when there is one, and its curve and guard are kept: they
+        /// describe these fans, which are the same fans whichever way their speed is written. Everything that
+        /// only the mailbox can do is stripped rather than shown and failing. Without a verified profile the
+        /// stock curve is a guess about a laptop nobody has measured, and is honest only as a starting point:
+        /// the levels stand for real RPM (fan1_input and fan2_input are read back), and the duty written for
+        /// a level is a straight line (see SysfsFansHardware).</summary>
+        public static PlatformProfile FansOnly(PlatformProfile prof, string board) {
+            bool own = prof == null;
+            PlatformProfile p = own ? new PlatformProfile() : prof.Clone();
+            if (own) {
+                p.Name = "Fans only (hp-wmi, no kernel module)";
+                p.Boards = new[] { board };
+                p.Verified = false;
+                p.Curve = FanCurve.Transcend14();
+                p.Notes = "no firmware mailbox; the fans go through the kernel's own hp-wmi driver";
+            } else {
+                p.Notes = (string.IsNullOrEmpty(p.Notes) ? "" : p.Notes + "; ") + "no firmware mailbox; fans through hp-wmi, modes and power unavailable";
+            }
+            p.FansOnly = true;
+            // The curve was cloned with the profile, so this route's one change to it (no chassis sensor,
+            // it is a mailbox query) does not decide anything for the shared verified profiles.
+            p.Curve.UseChassis = false;      // the 0x23 chassis sensor is a mailbox query; there is none here
+            p.HasPowerGain = false;          // everything below needs the mailbox
+            p.HasGpuPower = false;
+            p.CpuPl1 = null;
+            p.CpuLimitVia = CpuLimitRoute.None;
+            p.TdpBase = 0;
+            p.DriverFor = DriverFor.None;    // the EC route reaches the EC through the module as well
+            p.Ec = null;
+            p.ModeUnleashed = 0;             // a fourth mode of nothing: the mode row is hidden with FansOnly
+            return p;
         }
 
         /// <summary>The two facts that are about the driver rather than about the firmware, applied to every

@@ -107,8 +107,8 @@ namespace Ohman {
             var sb = new StringBuilder();
             sb.AppendLine("(filled in by Ohman " + Program.Version + " on Linux - the full report is on your clipboard, paste it in the support-info box below)");
             sb.AppendLine();
-            sb.AppendLine("Board " + e.Board + ", " + (e.Supported ? (e.Generic ? "driven from the firmware's own answers" : "verified profile") : "fan and performance controls unavailable") + (e.Desktop ? " (desktop)" : ""));
-            if (e.P != null && e.Supported)
+            sb.AppendLine("Board " + e.Board + ", " + (e.Supported ? (e.FansOnly ? "fans only, through hp-wmi (no kernel module)" : e.Generic ? "driven from the firmware's own answers" : "verified profile") : "fan and performance controls unavailable") + (e.Desktop ? " (desktop)" : ""));
+            if (e.P != null && e.Supported && !e.P.FansOnly)
                 sb.AppendLine("Mode bytes: eco 0x" + e.P.ModeEco.ToString("X2") + " balanced 0x" + e.P.ModeBalanced.ToString("X2")
                     + " performance 0x" + e.P.ModePerformance.ToString("X2") + (e.HasUnleashed ? " unleashed 0x" + e.P.ModeUnleashed.ToString("X2") : "") + " (v" + e.P.ThermalPolicy + ")"
                     + (e.P.ModeEco == e.P.ModeBalanced ? "  [eco and balanced are the same byte on this firmware]" : ""));
@@ -188,6 +188,8 @@ namespace Ohman {
                     + "   fan1=" + Host.ReadText(h + "/fan1_input") + " fan2=" + Host.ReadText(h + "/fan2_input")
                     + "   manual pwm: " + (File.Exists(h + "/pwm1") ? "yes" : "no"));
             }
+            if (e.FansOnly)
+                sb.AppendLine("  fans-only route:  Ohman drives the fans through hp-wmi's own files above; the kernel module is the only way to the firmware's mailbox, and with it the modes, power and lighting come too");
             sb.AppendLine("  hotkey device:    " + (HpWmi.HotkeyDevice() ?? "none named \"" + HpWmi.HotkeyName + "\""));
         }
 
@@ -275,10 +277,10 @@ namespace Ohman {
 
             // ---- what Ohman decided, and why. Word for word the Windows block.
             sb.AppendLine("Ohman's decision");
-            sb.AppendLine("  profile:  " + (e.Supported ? e.P.Name + (e.Generic ? "  [generic, built from the firmware]" : "  [verified entry]") : "fan and performance controls unavailable, lighting detected separately"));
+            sb.AppendLine("  profile:  " + (e.Supported ? e.P.Name + (e.P.FansOnly ? "  [fans only: no firmware mailbox]" : e.Generic ? "  [generic, built from the firmware]" : "  [verified entry]") : "fan and performance controls unavailable, lighting detected separately"));
             sb.AppendLine("  notes:    " + (e.P != null && e.P.Notes != null ? e.P.Notes : ""));
             sb.AppendLine("  bios ok:  " + e.BiosOk + (e.LastError.Length > 0 ? "   last error: " + Scrub(e.LastError) : ""));
-            if (e.P != null && e.Supported)
+            if (e.P != null && e.Supported && !e.P.FansOnly)
                 sb.AppendLine("  modes:    eco 0x" + e.P.ModeEco.ToString("X2") + " balanced 0x" + e.P.ModeBalanced.ToString("X2")
                     + " performance 0x" + e.P.ModePerformance.ToString("X2") + (e.HasUnleashed ? " unleashed 0x" + e.P.ModeUnleashed.ToString("X2") : "") + " cool 0x" + e.P.ModeCool.ToString("X2")
                     + "   (v" + e.P.ThermalPolicy + ")"
@@ -334,9 +336,16 @@ namespace Ohman {
                     sb.AppendLine("  fan table:        " + fanTable[0] + " fans, " + fanTable[1] + " curve rows, top level " + top + " (about " + (top * 100) + " rpm)");
                 }
             } else if (!e.Hw.IsDemo) {
-                sb.AppendLine("  system data was refused. The thermal-policy version is what decides the mode bytes, so");
-                sb.AppendLine("  without it this board cannot be driven from the firmware alone and needs a contributed");
-                sb.AppendLine("  readback. An OMEN Gaming Hub log (from Windows) is the best source; see docs/laptops.md.");
+                if (e.FansOnly) {
+                    sb.AppendLine("  system data was refused: there is no firmware mailbox on this route (the kernel");
+                    sb.AppendLine("  module is not loaded). The fans go through hp-wmi's own driver instead, and the modes,");
+                    sb.AppendLine("  power, lighting and BIOS sensors need the module. Install it (run the installer again)");
+                    sb.AppendLine("  and this section will answer.");
+                } else {
+                    sb.AppendLine("  system data was refused. The thermal-policy version is what decides the mode bytes, so");
+                    sb.AppendLine("  without it this board cannot be driven from the firmware alone and needs a contributed");
+                    sb.AppendLine("  readback. An OMEN Gaming Hub log (from Windows) is the best source; see docs/laptops.md.");
+                }
             }
             sb.AppendLine();
 
@@ -405,7 +414,7 @@ namespace Ohman {
             // ---- and what Ohman itself logged getting here
             sb.AppendLine("Ohman log (the decisions, not the whole file)");
             try {
-                string[] marks = { "platform:", "generic profile", "BIOS ok", "self-test", "read-only", "no fan table", "system data", "thermal zone", "keyboard lighting",
+                string[] marks = { "platform:", "generic profile", "fans-only", "BIOS ok", "self-test", "read-only", "no fan table", "system data", "thermal zone", "keyboard lighting",
                     "FAIL ", "driver:", "fan route", "EC ", "EC:", "giving up", "lighting:", "lamparray", "max fan:", "fan ceiling", "refresh rate", "mcu keyboard", "per-key board",
                     "hotkey ", "cpu temperature", "display on", "display off", "fans held by the firmware", "fans back with the curve", "GPU power query", "no GPU power control",
                     "power profile", "powerprofilesctl", "tuned", "parked fans", "fans handed", "---- ", "works again after", "hotkey watcher", "mailbox:", "hid " };

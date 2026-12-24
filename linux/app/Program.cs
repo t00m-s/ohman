@@ -137,9 +137,9 @@ namespace Ohman {
             // to use is decided once, so a start in that moment showed a simulated laptop until the next one.
             if (!demo && !route && File.Exists(Path.Combine(AppContext.BaseDirectory, "ohman-helper")))
                 for (int i = 0, tries = hidden ? 40 : 12; i < tries && !route; i++) { Thread.Sleep(500); route = FirmwareReachable(); }
-            IHardware hw = (demo || !route) ? (IHardware)new DemoHardware() : new Bios();
+            IHardware hw = (demo || !route) ? (IHardware)new DemoHardware() : SysfsFansHardware.Wrap(new Bios());
             if (!hw.IsDemo) Platforms.BoardOverride = null;                        // another board's commands are for simulated hardware only
-            Log.Write("---- " + AppName + " " + Version + " start · route=" + route + " · hardware=" + (hw.IsDemo ? "demo" : "bios") + (hidden ? " · hidden" : ""));
+            Log.Write("---- " + AppName + " " + Version + " start · route=" + route + " · hardware=" + (hw.IsDemo ? "demo" : hw.FansOnly ? "hp-wmi fans" : "bios") + (hidden ? " · hidden" : ""));
             if (!demo && !route) {
                 Log.Write("no route to the firmware: " + NoRouteWhy());
                 Console.Error.WriteLine(AppName + ": " + NoRouteWhy() + " Running on simulated hardware.");
@@ -327,7 +327,7 @@ namespace Ohman {
             foreach (string a in args) if (a.ToLowerInvariant() == "--demo") wantDemo = true;
             AppPaths.Demo = wantDemo;
             bool route = !wantDemo && FirmwareReachable();
-            IHardware hw2 = (wantDemo || !route) ? (IHardware)new DemoHardware() : new Bios();
+            IHardware hw2 = (wantDemo || !route) ? (IHardware)new DemoHardware() : SysfsFansHardware.Wrap(new Bios());
             if (!wantDemo && !route) Console.WriteLine("NO ROUTE TO THE FIRMWARE - " + noRoute + ". " + NoRouteWhy() + ".\n");
             var s2 = Settings.Load();
             s2.NoPersist = true;

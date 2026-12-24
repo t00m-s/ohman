@@ -16,6 +16,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 
 namespace Ohman {
@@ -32,6 +33,7 @@ namespace Ohman {
         static string B(bool b) { return b ? "1" : "0"; }
 
         public bool IsDemo { get { return true; } }
+        public bool FansOnly { get { return false; } }
         public int GetFanCount() { int r = inner.GetFanCount(); Note("GetFanCount -> " + r); return r; }
         public int GetFanCountPassive() { int r = inner.GetFanCountPassive(); Note("GetFanCountPassive -> " + r); return r; }
         public int GetFanTableMax() { int r = inner.GetFanTableMax(); Note("GetFanTableMax -> " + r); return r; }
@@ -48,6 +50,57 @@ namespace Ohman {
         public void SetGpuPower(bool customTgp, bool ppab, int peakTemp) { Note("SetGpuPower cTGP=" + B(customTgp) + " PPAB=" + B(ppab) + " peak=" + peakTemp); inner.SetGpuPower(customTgp, ppab, peakTemp); }
         public int GetGpuMode() { int r = inner.GetGpuMode(); Note("GetGpuMode -> " + r); return r; }
         public void SetGpuMode(int mode) { Note("SetGpuMode " + mode); inner.SetGpuMode(mode); }
+    }
+
+    /// <summary>The module-free route as a scripted machine: no mailbox exists, and every mailbox command
+    /// refuses the way a missing one does. The fans behave the way the stock hp-wmi driver's own sysfs
+    /// interface does - a duty per fan where the driver names a second one, three states in pwm1_enable,
+    /// real RPM to read back - so the transcript shows what the engine decides on that route: which duty
+    /// each level becomes, that a mode switch is refused rather than sent, and what the guard does with the
+    /// driver's own max. Simulated (IsDemo) like RecordingHardware, so the window's simulated-hardware
+    /// paths stay out of the way and nothing on the real machine is touched; the real object is
+    /// SysfsFansHardware, on Linux only.</summary>
+    sealed class FansOnlyHardware : IHardware {
+        readonly List<string> lines;
+        public int Enable = 2;                    // pwm1_enable: 0 the driver's max, 1 manual, 2 the firmware's own curve
+        public int Duty1, Duty2;                  // pwm1 and pwm2 while manual
+        public FansOnlyHardware(List<string> transcript) { lines = transcript; }
+        void Note(string s) { lines.Add("    hw " + s); }
+        static string B(bool b) { return b ? "1" : "0"; }
+        const string NoMailbox = "the firmware mailbox is unreachable: the ohman-wmi kernel module is not loaded";
+
+        public bool IsDemo { get { return true; } }
+        public bool FansOnly { get { return true; } }
+        public int GetFanCount() { Note("GetFanCount -> 2"); return 2; }
+        public int GetFanCountPassive() { Note("GetFanCountPassive -> 2"); return 2; }
+        public int GetFanTableMax() { Note("GetFanTableMax -> -1"); return -1; }
+        public int[] GetFanLevels() {
+            int[] r = Enable == 0 ? new[] { 57, 57 }
+                : Enable == 1 ? new[] { Duty1 * 57 / 255, Duty2 * 57 / 255 }
+                : new[] { 22, 22 };
+            Note("GetFanLevels -> " + r[0] + "/" + r[1]);
+            return r;
+        }
+        public int GetTemperature() { Note("GetTemperature -> -1"); return -1; }
+        public bool GetMaxFan() { bool r = Enable == 0; Note("GetMaxFan -> " + B(r)); return r; }
+        public GpuPowerState GetGpuPower() { Note("GetGpuPower refused"); throw new IOException(NoMailbox); }
+        public SystemInfo GetSystemInfo() { Note("GetSystemInfo refused"); throw new IOException(NoMailbox); }
+        public void SetMode(byte mode, bool fanControlByBios) {
+            Note("SetMode 0x" + mode.ToString("X2") + " byBios=" + B(fanControlByBios) + (fanControlByBios ? " -> pwm1_enable 2" : " -> nothing to write"));
+            if (fanControlByBios) Enable = 2;
+        }
+        public void SetMaxFan(bool on) { Note("SetMaxFan " + B(on) + " -> pwm1_enable " + (on ? 0 : 2)); Enable = on ? 0 : 2; }
+        public void SetFanLevels(int duty1, int duty2) {
+            Duty1 = Math.Max(0, Math.Min(255, duty1));
+            Duty2 = Math.Max(0, Math.Min(255, duty2));
+            Note("SetFanLevels (duty) " + duty1 + "/" + duty2 + " -> pwm1 " + Duty1 + ", pwm2 " + Duty2 + (Enable != 1 ? " , pwm1_enable 1" : ""));
+            Enable = 1;
+        }
+        public void SetConcurrentTdp(int watts) { Note("SetConcurrentTdp " + watts); }
+        public void SetCpuPowerLimits(int pl1, int pl2) { Note("SetCpuPowerLimits " + pl1 + "/" + pl2); }
+        public void SetGpuPower(bool customTgp, bool ppab, int peakTemp) { Note("SetGpuPower cTGP=" + B(customTgp) + " PPAB=" + B(ppab) + " peak=" + peakTemp); }
+        public int GetGpuMode() { Note("GetGpuMode refused"); throw new IOException(NoMailbox); }
+        public void SetGpuMode(int mode) { Note("SetGpuMode " + mode); }
     }
 
     /// <summary>The engine's keyboard with every write written down.</summary>
@@ -92,6 +145,10 @@ namespace Ohman {
                 try { RunGpuAsleep(asleep); }
                 catch (Exception ex) { asleep.Add("  FAILED: " + ex.GetType().Name + ": " + ex.Message); }
                 foreach (string l in asleep) sb.Append(l).Append('\n');
+                var fanless = new List<string>();
+                try { RunFansOnly(fanless); }
+                catch (Exception ex) { fanless.Add("  FAILED: " + ex.GetType().Name + ": " + ex.Message); }
+                foreach (string l in fanless) sb.Append(l).Append('\n');
             } finally { Platforms.BoardOverride = saved; }
             var bench = new List<string>();
             try { RunBench(bench); }
@@ -200,6 +257,66 @@ namespace Ohman {
             r.Temps(70, double.NaN, 38); r.Tick('f', 5); r.Tick('f', 5); r.Tick('f', 5); r.Tick('f', 5);
             r.State();
             e.Dispose();
+        }
+
+        /// <summary>The module-free route end to end: the fans through hp-wmi's own files, no mailbox anywhere.
+        /// The levels stay the engine's language everywhere a person sees them, and the transcript shows the
+        /// line between the two at the last step (a level 23 of a 57 ceiling becomes duty 102), that a mode
+        /// switch is refused rather than written to hardware that is not there, that the guard uses the
+        /// driver's own max, and that battery, display-off and exit hand the fans back the same way the
+        /// mailbox route hands them to the firmware.</summary>
+        static void RunFansOnly(List<string> lines) {
+            Platforms.BoardOverride = "8E35";            // the board that asked for this route; no verified profile of its own
+            lines.Add("fans only, board " + Platforms.BoardOverride + " (no kernel module)");
+            var s = new Settings();
+            s.NoPersist = true;
+            s.SyncWinPower = false;
+            s.Light = 1;
+            var hw = new FansOnlyHardware(lines);
+            var e = new Engine(hw, s);
+            e.Scripted = true;
+            var r = new Run1 { E = e, Lines = lines };  // no RecordingHardware: this run records its own calls
+            e.Toast += delegate(string message, bool error) {
+                lines.Add("    " + (error ? "toast! " : "toast  ") + message);
+            };
+            e.CpuTemp = 50; e.CpuTempNow = 50; e.GpuTemp = 45;
+
+            r.Step("start");
+            e.Init(true);
+            lines.Add("    profile " + (e.Supported ? e.P.Name : "unsupported") + " · fans " + e.FanCount + " · ceiling " + (e.P.Curve != null ? "" + e.P.Curve.Ceiling : "-1") + " · route " + e.Route);
+            r.State();
+
+            r.Step("mode: refused, there is no mailbox"); r.Clock(5); e.SetMode(2, false); r.State();
+
+            r.Step("fan: auto, the curve at work"); r.Clock(5); r.State();
+            e.CpuTemp = 75; e.CpuTempNow = 75; e.GpuTemp = 68; r.Tick('f', 5); r.Tick('f', 5); r.State();
+
+            r.Step("fan: manual 30/32"); r.Clock(5); e.SetFan(FanMode.Manual, 30, 32, false); r.State();
+            r.Tick('f', 30); r.State();
+
+            r.Step("fan: max"); r.Clock(5); e.SetFan(FanMode.Max, e.S.Fan1, e.S.Fan2, false); r.State();
+            r.Tick('f', 30); r.State();
+
+            r.Step("fan: auto, leaving max"); r.Clock(5); e.CpuTemp = 60; e.CpuTempNow = 60; e.GpuTemp = 55; e.SetFan(FanMode.Auto, e.S.Fan1, e.S.Fan2, false); r.State();
+            r.Tick('f', 5); r.State();
+
+            r.Step("the guard: a quiet level held, CPU at its limit");
+            e.SetFan(FanMode.Manual, 28, 28, false);
+            e.CpuTemp = 99; e.CpuTempNow = 99; e.GpuTemp = 85;
+            for (int i = 0; i < 7; i++) r.Tick('g', 10);
+            r.State();
+            r.Step("cool again, the guard lets go");
+            e.CpuTemp = 60; e.CpuTempNow = 60; e.GpuTemp = 55;
+            for (int i = 0; i < 9; i++) r.Tick('g', 10);
+            r.State();
+
+            r.Step("on battery: the firmware's own curve takes the fans"); r.Clock(5); e.SetFan(FanMode.Auto, e.S.Fan1, e.S.Fan2, false); e.OnPowerSource(true); r.Tick('f', 5); r.Tick('h', 5); r.State();
+            r.Step("plugged in"); r.Clock(5); e.OnPowerSource(false); r.Tick('f', 5); r.State();
+            r.Step("display off"); r.Clock(5); e.OnDisplay(false); r.Tick('f', 5); r.Tick('h', 5); r.State();
+            r.Step("display on"); r.Clock(5); e.OnDisplay(true); r.State();
+
+            r.Step("exit: the fans handed back"); e.Park(); r.State();
+            try { e.Dispose(); } catch { }
         }
 
         static void RunBoard(string board, List<string> lines) {

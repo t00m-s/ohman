@@ -125,6 +125,7 @@ namespace Ohman {
         Border miniHost, infoClose;
         Ellipse dotHb;
         Seg modeSeg;
+        Border modeHost;                                  // the fans-only route hides it: no modes to pick there
         LinkSeg fanLinks;
         Slider slPower;
         // fans
@@ -677,7 +678,8 @@ namespace Ohman {
 
         void BuildHome() {
             modeSeg = new Seg(L.All(ModeNames), ModeSubs, null, Seg.Kind.Page);
-            F<Border>("ModeHost").Child = modeSeg;
+            modeHost = F<Border>("ModeHost");
+            modeHost.Child = modeSeg;
             modeSeg.Picked += ApplyModeAsync;
             fanLinks = new LinkSeg(new[] { L.T("Auto"), L.T("Max"), L.T("Manual") }, 18, 13, 3, new[] { L.T("This model's own curve"), L.T("Both fans at full speed"), L.T("Your own levels or curve, on the Fans page") });
             F<Border>("FanLinksHost").Child = fanLinks;
@@ -1182,6 +1184,8 @@ namespace Ohman {
         void RefreshTray() {
             if (tray == null) return;
             var S = E.S;
+            bool fansOnly = E.FansOnly && !E.Hw.IsDemo;      // no modes on that route; the Fan menu stays
+            for (int i = 0; i < trayModes.Length; i++) if (trayModes[i] != null) trayModes[i].Visible = !fansOnly && i < E.ModeCount;
             for (int i = 0; i < E.ModeCount; i++) trayModes[i].Checked = i == E.ModeIndex;
             for (int i = 0; i < trayFan.Count; i++) trayFan[i].Checked = S.Fan == Choice.FanModes[i];
             int hzNow = Display.CurrentHz();
@@ -2338,6 +2342,13 @@ namespace Ohman {
                 var S = E.S;
                 int mi = E.ModeIndex;
                 SelectMode(mi, true);
+                // The fans-only route (no kernel module, the fans through hp-wmi): no mode bytes exist, so
+                // the row that would pick them is not shown, the title says what is controllable instead,
+                // and the engine's own SetMode gate is the promise behind that (a tray item slips through
+                // on the first refresh before the tray has heard).
+                bool fansOnly = E.FansOnly && !E.Hw.IsDemo;
+                if (modeHost != null) modeHost.IsVisible = !fansOnly;
+                if (fansOnly) txtHomeTitle.Text = L.T("Fans");
                 slPower.Value = S.TdpOffset;
                 txtPower.Text = "+" + S.TdpOffset + " W";
                 bool gain = E.HasPowerGain;      // not on this laptop, not in this mode, or the firmware said no (ApplyPowerCore)
@@ -2399,8 +2410,9 @@ namespace Ohman {
                     : E.Desktop ? L.T("Desktops aren't supported (board ") + E.Board + L.T("). Read-only: nothing is written to the firmware, which stays in charge.")
                     : L.F("Fan and performance controls unavailable on board {0}. Keyboard lighting is detected separately. Run {1} --support and open a GitHub issue to add it.", E.Board, Program.FileStem);
                 bool firstHere = E.Generic && !E.Hw.IsDemo && !S.InfoDismissed && !Platforms.Reported(E.Board);
-                infoBanner.IsVisible = firstHere;
-                if (firstHere) txtInfo.Text = L.T("You're the first to try this on your laptop. If it works, tell us on Discord or Reddit and we'll mark it verified.");
+                infoBanner.IsVisible = firstHere || fansOnly;
+                if (fansOnly) txtInfo.Text = L.T("Fan control runs through the kernel's own hp-wmi driver. Modes, power and lighting need the firmware mailbox: install the ohman-wmi module (run the installer again) for those.");
+                else if (firstHere) txtInfo.Text = L.T("You're the first to try this on your laptop. If it works, tell us on Discord or Reddit and we'll mark it verified.");
                 RefreshTray();
                 TrayTip();
                 UpdateFooter();

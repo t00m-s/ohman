@@ -971,7 +971,16 @@ report_installed() {
         fi
     fi
     if [ -d /sys/module/ohman_wmi ]; then ok "module loaded"; else say "module not loaded"; fi
-    if [ -e "/dev/$MODULE" ]; then ok "/dev/$MODULE"; else say "/dev/$MODULE is not there"; fi
+    if [ -e "/dev/$MODULE" ]; then ok "/dev/$MODULE"; else
+        say "/dev/$MODULE is not there"
+        # Without the module Ohman reaches only the fans, through the kernel's own hp-wmi driver - but
+        # only on a kernel whose hp-wmi has a fan mode of its own (a pwm1 file; 7.0 on).
+        for h in /sys/devices/platform/hp-wmi/hwmon/hwmon*; do
+            [ -e "$h/pwm1" ] || continue
+            say "fan control without the module: available through hp-wmi ($h)"
+            break
+        done
+    fi
     if [ -d /sys/module/hp_wmi ]; then ok "hp-wmi (the kernel's own HP driver) is loaded; it stays"; fi
 
     if [ "$NEED_SIGN" = 1 ] && have mokutil && have openssl; then
@@ -1094,7 +1103,7 @@ if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
     else
         print_missing
         die "packages are missing (above). Nothing was changed.
-Use --no-module to install without the kernel module; Ohman then runs, but cannot reach the firmware."
+Use --no-module to install without the kernel module; Ohman then runs without the firmware's mailbox, and on a kernel whose hp-wmi drives the fans (7.0 on) it offers fan control through that driver."
     fi
 fi
 
@@ -1119,7 +1128,7 @@ if [ ${#FAILED[@]} -gt 0 ]; then
     echo
 fi
 if [ "$WITH_MODULE" = 0 ]; then
-    say "The kernel module was left out (--no-module): Ohman starts, but cannot reach the firmware."
+    say "The kernel module was left out (--no-module): Ohman starts without the firmware's mailbox. On a kernel whose hp-wmi drives the fans (7.0 on) it offers fan control through that driver; everything else needs the module."
 fi
 if [ ${#NEXT[@]} -gt 0 ]; then
     say "${B}What you still have to do:${N}"

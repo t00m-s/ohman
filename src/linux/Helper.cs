@@ -25,7 +25,7 @@ namespace Ohman {
         /// <summary>Overrides the socket path, for tests and for a helper started by hand.</summary>
         public const string SocketVariable = "OHMAN_HELPER_SOCKET";
         /// <summary>Bumped when an operation changes shape. Status reports it; the client says so when they differ.</summary>
-        public const int Version = 1;
+        public const int Version = 2;
         public const int MaxFrame = 8192;                 // a 4096-byte mailbox buffer and its header fit; nothing else is near it
 
         // operations
@@ -39,6 +39,12 @@ namespace Ohman {
         public const byte OpEnergy = 8;                   // -> u64 package energy in microjoules, u64 wrap value
         public const byte OpInjectKey = 9;                // u32 id, u32 data: --demo only, a test hook that raises a key event
         public const byte OpTestDelay = 10;               // u32 milliseconds: --demo only, a test hook that answers that much later
+        public const byte OpStockFan = 11;                // u8 which, u8 value: the stock hp-wmi driver's own fan files, the
+                                                          // route the fans take without the ohman-wmi module
+        // OpStockFan's "which": the mode, then one duty per fan - hp-wmi pairs pwm1 with fan1 and, where
+        // the machine has a second fan, pwm2 with fan2. A machine with only pwm1 (one fan, or a driver
+        // that will not name the second) ignores the second duty.
+        public const byte StockFanEnable = 0, StockFanDuty = 1, StockFanSecondDuty = 2;
 
         // statuses
         public const byte Ok = 0;
@@ -338,6 +344,19 @@ namespace Ohman {
             try { Request(HelperProtocol.OpEcWrite, new byte[] { register, value }); return 0; }
             catch (HelperException ex) { return Errno(ex); }
             catch { return Native.EIO; }
+        }
+
+        /// <summary>Write one of the stock hp-wmi driver's own fan files: pwm1_enable (0 max, 1 manual,
+        /// 2 automatic) or pwm1 (duty 0..255). This is the fans' route when the ohman-wmi kernel module is
+        /// not there, so nothing else may be reached this way. why is the helper's own sentence when it did
+        /// not write; the errno-like number is the EC calls' convention.</summary>
+        public static int StockFan(byte which, byte value, out string why) {
+            why = null;
+            try {
+                Request(HelperProtocol.OpStockFan, new byte[] { which, value });
+                return 0;
+            } catch (HelperException ex) { why = ex.Message; return Errno(ex); }
+            catch (Exception ex) { why = ex.Message; return Native.EIO; }
         }
 
         public static int MsrRead(uint msr, out ulong value) {
