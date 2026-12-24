@@ -1,0 +1,25 @@
+pkgbase = ohman-bin-no-dkms
+	pkgdesc = Ohman app and helper without the kernel module: the fans run through stock hp-wmi
+	pkgver = 1.5.1
+	pkgrel = 1
+	url = https://github.com/P4R1H/Ohman
+	install = ohman-bin-no-dkms.install
+	arch = x86_64
+	license = GPL-3.0-or-later
+	makedepends = git
+	makedepends = dotnet-sdk
+	depends = fontconfig
+	depends = hicolor-icon-theme
+	depends = libice
+	depends = libsm
+	depends = libx11
+	optdepends = nvidia-utils: GPU temperature and power readings (nvidia-smi)
+	provides = ohman
+	conflicts = ohman
+	conflicts = ohman-bin
+	options = !strip
+	options = !debug
+	source = git+https://github.com/t00m-s/ohman.git#branch=fans-only-hp-wmi-route
+	sha256sums = SKIP
+
+pkgname = ohman-bin-no-dkms

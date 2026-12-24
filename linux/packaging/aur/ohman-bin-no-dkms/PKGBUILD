@@ -1,0 +1,79 @@
+# Ohman for Arch Linux with no kernel module anywhere in it.
+#
+# One package: the app and the helper, nothing built against a kernel and nothing handed to
+# DKMS. What the fans need from the firmware, on a kernel whose own hp-wmi driver drives
+# them (7.0 on), comes through that driver: the curve, Manual, Max and the thermal guard.
+# Everything that is a mailbox command - the performance modes, the power and graphics
+# routes, the keyboard lighting - is not offered rather than shown and failing.
+#
+# The normal package is the PKGBUILD one level up, ohman-bin: upstream's release tarball,
+# module included and built by dkms. This one exists because the release cannot serve a
+# machine that is to run without a module at all - the fans through hp-wmi live on the
+# fork's branch, so this builds that branch instead of repacking a release. The two
+# conflict, so a machine has one or the other.
+#
+# See README.md before retargeting the source.
+
+pkgname=ohman-bin-no-dkms
+pkgver=1.5.1
+pkgrel=1
+pkgdesc='Ohman app and helper without the kernel module: the fans run through stock hp-wmi'
+arch=('x86_64')
+url='https://github.com/P4R1H/Ohman'
+license=('GPL-3.0-or-later')
+# No gcc and no make: there is no module to compile here.
+makedepends=('git' 'dotnet-sdk')
+depends=('fontconfig' 'hicolor-icon-theme' 'libice' 'libsm' 'libx11')
+optdepends=('nvidia-utils: GPU temperature and power readings (nvidia-smi)')
+# It is the app, so it provides what the app provides; it is not the module, so it provides
+# nothing that belongs to the module. It conflicts with ohman-bin, which installs the same
+# files with a module, and with the release package's name.
+provides=('ohman')
+conflicts=('ohman' 'ohman-bin')
+install=ohman-bin-no-dkms.install
+options=('!strip' '!debug')
+source=("git+https://github.com/t00m-s/ohman.git#branch=fans-only-hp-wmi-route")
+sha256sums=('SKIP')
+
+# The app version lives in src/Meta.cs; it is not duplicated by hand here.
+
+pkgver() {
+    cd "$srcdir/ohman"
+    printf '%s.r%s.g%s' \
+        "$(sed -n 's/.*string Version = "\([0-9.]*\)".*/\1/p' src/Meta.cs)" \
+        "$(git rev-list --count HEAD)" \
+        "$(git rev-parse --short HEAD)"
+}
+
+build() {
+    cd "$srcdir/ohman"
+    ./linux/packaging/publish.sh --out "$srcdir/release"
+    # The release tree the packaging function installs from, so makepkg -R can repackage
+    # without building again.
+    mkdir -p "$srcdir/app"
+    tar -xzf "$srcdir/release"/ohman-*-linux-x64.tar.gz --strip-components=1 -C "$srcdir/app"
+}
+
+package() {
+    local app="$srcdir/app"
+    install -d "$pkgdir/opt/ohman" "$pkgdir/usr/bin" "$pkgdir/usr/share/doc/$pkgname"
+    cp -a "$app/bin/." "$pkgdir/opt/ohman/"
+    cp -a "$app/fonts" "$pkgdir/opt/ohman/"
+    cp -a "$app/LICENSE" "$app/VERSION" "$pkgdir/opt/ohman/"
+    cp -a "$app/docs/." "$pkgdir/usr/share/doc/$pkgname/"
+    ln -s /opt/ohman/ohman "$pkgdir/usr/bin/ohman"
+    ln -s /opt/ohman/ohman-probe "$pkgdir/usr/bin/ohman-probe"
+    install -Dm644 "$app/packaging/ohman-helper.service" "$pkgdir/usr/lib/systemd/system/ohman-helper.service"
+    install -Dm644 "$app/packaging/70-ohman.rules" "$pkgdir/usr/lib/udev/rules.d/70-ohman.rules"
+    install -Dm644 "$app/packaging/ohman.sysusers" "$pkgdir/usr/lib/sysusers.d/ohman.conf"
+    install -Dm644 "$app/packaging/ohman.desktop" "$pkgdir/usr/share/applications/ohman.desktop"
+    install -Dm644 "$app/packaging/ohman.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/ohman.png"
+    install -Dm644 "$app/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    # Nothing of the module: no driver sources under /usr/src, no dkms.conf, no signing hook,
+    # and no ohman-wmi to load at boot. msr stays: the helper reads the CPU through it with
+    # or without our own module. The line is taken out of the file the release ships, exactly
+    # as install.sh --no-module does, so the two cannot describe different lists.
+    install -d "$pkgdir/usr/lib/modules-load.d"
+    sed '/^ohman-wmi$/d' "$app/packaging/modules-load.conf" >"$pkgdir/usr/lib/modules-load.d/ohman-wmi.conf"
+    chmod 644 "$pkgdir/usr/lib/modules-load.d/ohman-wmi.conf"
+}

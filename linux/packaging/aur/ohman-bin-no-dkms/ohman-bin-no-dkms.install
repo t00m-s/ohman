@@ -1,0 +1,27 @@
+# The app arrives through pacman: its files, the ohman group (sysusers) and the keyboard
+# devices (udev) are all in place already. Two things are left to the user, and a package
+# does not do them on the user's behalf: starting the helper, and joining the group.
+
+post_install() {
+    cat <<'EOF'
+Ohman is installed, without the kernel module. Two commands and a relogin, then the
+app is on the menu:
+
+    sudo systemctl enable --now ohman-helper
+    sudo usermod -aG ohman "$USER"
+
+Without ohman-wmi nothing reaches the firmware mailbox: the performance modes, the
+power and graphics routes and the keyboard lighting are not offered. The fans are,
+through the kernel's own hp-wmi driver, on a kernel where that driver drives them
+(7.0 on). Run `ohman-probe --check` to see which route this machine takes.
+EOF
+}
+
+post_upgrade() {
+    # The helper on disk moved under the running one; let it pick the new binary up.
+    systemctl try-restart ohman-helper.service 2>/dev/null || true
+}
+
+pre_remove() {
+    systemctl disable --now ohman-helper.service 2>/dev/null || true
+}
